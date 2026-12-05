@@ -1,0 +1,1229 @@
+<!DOCTYPE html>
+<html lang="ja" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>音声追従自動スクロールプロンプター (JP / EN)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'Noto Sans JP', 'sans-serif'],
+          },
+          colors: {
+            surface: {
+              900: '#0b0f17',
+              800: '#131a26',
+              700: '#1e293b',
+            },
+            accent: {
+              400: '#38bdf8',
+              500: '#0ea5e9',
+              600: '#0284c7',
+            }
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    /* カスタムスクロールバーとプロンプター特有の視認性補助 */
+    body {
+      font-family: 'Inter', 'Noto Sans JP', sans-serif;
+      overscroll-behavior-y: contain;
+    }
+
+    .prompter-scroll::-webkit-scrollbar {
+      width: 8px;
+    }
+    .prompter-scroll::-webkit-scrollbar-track {
+      background: rgba(15, 23, 42, 0.4);
+      border-radius: 9999px;
+    }
+    .prompter-scroll::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.35);
+      border-radius: 9999px;
+    }
+    .prompter-scroll::-webkit-scrollbar-thumb:hover {
+      background: rgba(148, 163, 184, 0.55);
+    }
+
+    /* 読み上げ中トークンのハイライト */
+    .token-item {
+      transition: background-color 0.16s ease, color 0.16s ease;
+      border-radius: 0.35rem;
+      padding: 0.04rem 0.14rem;
+      will-change: background-color, color;
+    }
+    .token-matched {
+      color: #64748b;
+    }
+    .token-current {
+      background-color: rgba(56, 189, 248, 0.24);
+      color: #f8fafc;
+      box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.55);
+    }
+    .token-upcoming {
+      color: #e2e8f0;
+    }
+
+    /* 録音パルスアニメーション */
+    @keyframes pulseRing {
+      0% {
+        transform: scale(0.95);
+        box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.65);
+      }
+      70% {
+        transform: scale(1.03);
+        box-shadow: 0 0 0 10px rgba(239, 68, 68, 0);
+      }
+      100% {
+        transform: scale(0.95);
+        box-shadow: 0 0 0 0 rgba(239, 68, 68, 0);
+      }
+    }
+    .recording-pulse {
+      animation: pulseRing 1.8s infinite;
+    }
+  </style>
+</head>
+<body class="bg-surface-900 text-slate-100 min-h-screen flex flex-col selection:bg-accent-500 selection:text-white">
+  <!-- トップヘッダー -->
+  <header class="border-b border-slate-800 bg-surface-800/90 backdrop-blur sticky top-0 z-30">
+    <div class="max-w-7xl mx-auto px-3 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-accent-400 to-indigo-600 flex items-center justify-center shadow-lg shadow-accent-500/20 shrink-0">
+          <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" />
+          </svg>
+        </div>
+        <div class="min-w-0">
+          <h1 class="text-sm sm:text-base font-bold tracking-tight truncate">
+            VoiceSync Prompter <span class="text-accent-400 font-semibold">JP / EN</span>
+          </h1>
+          <p class="text-[11px] sm:text-xs text-slate-400 truncate">
+            話した内容に合わせて原稿を自動スクロール
+          </p>
+        </div>
+      </div>
+
+      <!-- 言語切替・モード切替・アクションボタン -->
+      <div class="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto justify-end">
+        <!-- 認識言語セレクタ -->
+        <div class="flex items-center bg-surface-900 border border-slate-700 rounded-xl p-1 text-xs">
+          <button
+            id="langJaBtn"
+            type="button"
+            class="px-2.5 py-1.5 rounded-lg font-medium transition bg-accent-500 text-white shadow-sm cursor-pointer"
+            aria-pressed="true"
+          >
+            日本語 (JP)
+          </button>
+          <button
+            id="langEnBtn"
+            type="button"
+            class="px-2.5 py-1.5 rounded-lg font-medium transition text-slate-300 hover:text-white cursor-pointer"
+            aria-pressed="false"
+          >
+            English (EN)
+          </button>
+        </div>
+
+        <!-- 編集 / プロンプター切替 -->
+        <div class="flex items-center bg-surface-900 border border-slate-700 rounded-xl p-1 text-xs">
+          <button
+            id="modeEditBtn"
+            type="button"
+            class="px-2.5 py-1.5 rounded-lg font-medium transition text-slate-300 hover:text-white cursor-pointer"
+          >
+            原稿編集
+          </button>
+          <button
+            id="modePrompterBtn"
+            type="button"
+            class="px-2.5 py-1.5 rounded-lg font-medium transition bg-slate-700 text-white cursor-pointer"
+          >
+            読み上げ画面
+          </button>
+        </div>
+
+        <!-- 音声認識スタート/ストップ -->
+        <button
+          id="toggleMicBtn"
+          type="button"
+          class="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-slate-950 shadow-lg shadow-emerald-500/20 transition cursor-pointer"
+        >
+          <span id="micIconWrap" class="flex items-center">
+            <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 14a3 3 0 003-3V5a3 3 0 10-6 0v6a3 3 0 003 3zm5-3a5 5 0 01-10 0H5a7 7 0 006 6.92V21h2v-3.08A7 7 0 0019 11h-2z" />
+            </svg>
+          </span>
+          <span id="toggleMicLabel">音声追従を開始</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- 通知バナー（エラーやステータス案内用） -->
+  <div id="statusBanner" class="hidden max-w-7xl w-full mx-auto px-3 sm:px-6 pt-3">
+    <div id="statusBannerInner" class="rounded-xl px-4 py-2.5 text-xs sm:text-sm flex items-center justify-between gap-3 border">
+      <span id="statusBannerText"></span>
+      <button id="closeBannerBtn" type="button" class="text-xs opacity-75 hover:opacity-100 px-2 py-0.5 rounded cursor-pointer">
+        閉じる
+      </button>
+    </div>
+  </div>
+
+  <!-- メインコンテンツ -->
+  <main class="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 flex flex-col gap-4">
+    <!-- コントロールバー（フォントサイズ・フォーカス位置・リセット・サンプル） -->
+    <section aria-label="表示設定" class="bg-surface-800/80 border border-slate-800 rounded-2xl p-3 sm:px-4 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex flex-wrap items-center gap-4 text-xs sm:text-sm">
+        <!-- フォントサイズ -->
+        <label class="flex items-center gap-2 text-slate-300">
+          <span class="whitespace-nowrap">文字サイズ</span>
+          <input
+            id="fontSizeSlider"
+            type="range"
+            min="18"
+            max="56"
+            value="30"
+            class="w-24 sm:w-32 accent-accent-400 cursor-pointer"
+          />
+          <span id="fontSizeValue" class="w-11 text-right font-mono text-xs text-accent-400">30px</span>
+        </label>
+
+        <!-- フォーカスライン位置 -->
+        <label class="flex items-center gap-2 text-slate-300">
+          <span class="whitespace-nowrap">基準ライン</span>
+          <input
+            id="focusPosSlider"
+            type="range"
+            min="15"
+            max="55"
+            value="32"
+            class="w-24 sm:w-28 accent-accent-400 cursor-pointer"
+          />
+          <span id="focusPosValue" class="w-10 text-right font-mono text-xs text-accent-400">32%</span>
+        </label>
+
+        <!-- 左右反転（ミラー表示：鏡越しプロンプター用） -->
+        <label class="inline-flex items-center gap-2 text-slate-300 cursor-pointer select-none">
+          <input id="mirrorToggle" type="checkbox" class="rounded border-slate-600 bg-surface-900 text-accent-500 focus:ring-accent-500" />
+          <span>左右反転</span>
+        </label>
+
+        <!-- 自動スクロール有効/無効 -->
+        <label class="inline-flex items-center gap-2 text-slate-300 cursor-pointer select-none">
+          <input id="autoScrollToggle" type="checkbox" checked class="rounded border-slate-600 bg-surface-900 text-accent-500 focus:ring-accent-500" />
+          <span>自動スクロール</span>
+        </label>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 text-xs">
+        <button
+          id="loadSampleBtn"
+          type="button"
+          class="px-3 py-1.5 rounded-lg bg-slate-700/80 hover:bg-slate-700 text-slate-200 transition cursor-pointer"
+        >
+          サンプル原稿を読込
+        </button>
+        <button
+          id="resetPositionBtn"
+          type="button"
+          class="px-3 py-1.5 rounded-lg bg-slate-700/80 hover:bg-slate-700 text-slate-200 transition cursor-pointer"
+        >
+          先頭へ戻す
+        </button>
+      </div>
+    </section>
+
+    <!-- 2カラムワークスペース（大画面は並列、モバイルは切替/縦並び対応） -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 flex-1 min-h-[540px]">
+      <!-- 左：原稿エディタパネル -->
+      <section
+        id="editorPanel"
+        aria-label="原稿入力エディタ"
+        class="lg:col-span-5 bg-surface-800 border border-slate-800 rounded-2xl p-4 flex flex-col gap-3 shadow-xl"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-semibold text-white">原稿テキスト入力（HTML / プレーンテキスト対応）</h2>
+            <p class="text-[11px] text-slate-400">
+              HTMLタグ（&lt;p&gt;, &lt;h2&gt;, &lt;br&gt;など）や改行を入れても自動抽出して読み上げ同期します
+            </p>
+          </div>
+          <button
+            id="clearScriptBtn"
+            type="button"
+            class="text-xs px-2.5 py-1 rounded-lg text-rose-300 hover:bg-rose-500/15 transition shrink-0 cursor-pointer"
+          >
+            クリア
+          </button>
+        </div>
+
+        <textarea
+          id="scriptInput"
+          rows="14"
+          spellcheck="false"
+          placeholder="ここに読み上げる原稿を入力してください（HTMLタグもそのまま貼り付け可能です）..."
+          class="w-full flex-1 min-h-[260px] rounded-xl bg-surface-900 border border-slate-700/90 focus:border-accent-400 focus:ring-2 focus:ring-accent-400/20 outline-none p-3.5 text-sm leading-relaxed text-slate-100 placeholder-slate-500 resize-y"
+        ></textarea>
+
+        <!-- リアルタイム音声認識モニター -->
+        <div class="rounded-xl bg-surface-900/95 border border-slate-800 p-3 flex flex-col gap-2">
+          <div class="flex items-center justify-between text-xs">
+            <span class="font-medium text-slate-300 flex items-center gap-2">
+              <span id="micDot" class="w-2.5 h-2.5 rounded-full bg-slate-600"></span>
+              <span id="micStatusText">マイク待機中</span>
+            </span>
+            <span id="matchProgressText" class="font-mono text-accent-400">0 / 0 (0%)</span>
+          </div>
+
+          <!-- 進捗バー -->
+          <div class="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+            <div id="progressBar" class="h-full bg-gradient-to-r from-accent-400 to-emerald-400 transition-all duration-300 w-0"></div>
+          </div>
+
+          <div class="text-xs text-slate-400 min-h-[2.5rem] leading-relaxed">
+            <span class="text-slate-500 mr-1">認識中の音声:</span>
+            <span id="liveTranscript" class="text-slate-200 italic">（開始ボタンを押して話しかけてください）</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 右：自動スクロールプロンプター表示パネル -->
+      <section
+        id="prompterPanel"
+        aria-label="自動スクロール表示エリア"
+        class="lg:col-span-7 bg-surface-800 border border-slate-800 rounded-2xl flex flex-col overflow-hidden shadow-xl relative"
+      >
+        <!-- プロンプター上部バー -->
+        <div class="px-4 py-2.5 border-b border-slate-800 bg-surface-900/60 flex items-center justify-between gap-2 text-xs">
+          <div class="flex items-center gap-2">
+            <span class="px-2 py-0.5 rounded-md bg-accent-500/15 text-accent-400 font-medium">
+              AUTO SYNC
+            </span>
+            <span class="text-slate-400 hidden sm:inline">
+              任意の単語・文をタップするとそこから追従開始できます
+            </span>
+          </div>
+          <div class="flex items-center gap-2">
+            <button
+              id="stepBackBtn"
+              type="button"
+              title="少し戻る"
+              class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition cursor-pointer"
+            >
+              ↑ 戻る
+            </button>
+            <button
+              id="stepForwardBtn"
+              type="button"
+              title="少し進む"
+              class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition cursor-pointer"
+            >
+              ↓ 進む
+            </button>
+          </div>
+        </div>
+
+        <!-- スクロールコンテナ -->
+        <div
+          id="prompterViewport"
+          class="prompter-scroll relative flex-1 overflow-y-auto px-5 sm:px-10 select-none"
+          style="min-height: 400px; max-height: 72vh;"
+        >
+          <!-- 視線ガイドライン（基準ライン） -->
+          <div
+            id="focusGuideLine"
+            aria-hidden="true"
+            class="pointer-events-none sticky z-20 left-0 right-0 flex items-center"
+            style="top: 32%;"
+          >
+            <div class="w-full border-t border-dashed border-accent-400/40 relative">
+              <span class="absolute -top-3 left-0 text-[10px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded bg-accent-500/20 text-accent-300">
+                EYE LINE
+              </span>
+            </div>
+          </div>
+
+          <!-- テキスト描画領域 -->
+          <div
+            id="prompterContent"
+            class="py-24 leading-[1.85] tracking-wide transition-transform duration-200"
+            style="font-size: 30px;"
+          ></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    /**
+     * 音声追従自動スクロールプロンプター
+     * - HTML/プレーンテキストのパースと読み上げトークン化（日本語・英語両対応）
+     * - Web Speech API (SpeechRecognition / webkitSpeechRecognition) による連続音声認識
+     * - スライディングウィンドウ＋類似度スコアリングによる現在位置推定
+     * - 基準ラインに合わせたスムーズ自動スクロール＆手動シーク対応
+     */
+    (function () {
+      'use strict';
+
+      // サンプル原稿（HTMLタグ混在の日本語・英語）
+      const SAMPLES = {
+        ja: `<h2>本日のプレゼンテーションへようこそ</h2>
+<p>今日は、音声認識を使って原稿を自動でスクロールする仕組みについてご紹介します。</p>
+<p>発表やスピーチの最中に、手で画面をスクロールしたり、リモコンを操作したりするのは意外と大変ですよね。</p>
+<p>このアプリでは、あなたが話している言葉をリアルタイムで認識し、原稿の現在地を自動で追いかけます。</p>
+<p>途中で少し言い直したり、ペースを変えたりしても、文章の流れに合わせて自然にスクロール位置が調整されます。</p>
+<p>もし特定の箇所からやり直したいときは、画面上の文章をタップするだけでそこから再開できます。</p>
+<p>それでは、自信を持って楽しくお話しください。ご清聴ありがとうございました。</p>`,
+        en: `<h2>Welcome to Today's Presentation</h2>
+<p>Today, I would like to show you how real-time speech recognition can automatically scroll your speaking script.</p>
+<p>During a live talk or video recording, manually scrolling or clicking a remote can distract you from your audience.</p>
+<p>With voice-following scroll, the app listens to what you say and tracks your current position in the text.</p>
+<p>Even if you speed up, slow down, or pause for emphasis, the prompter smoothly adapts to your pace.</p>
+<p>Whenever you want to jump ahead or start from a specific sentence, simply tap any line in the script.</p>
+<p>Take a deep breath, speak naturally, and enjoy your presentation. Thank you very much.</p>`
+      };
+
+      // アプリケーション状態
+      const state = {
+        lang: 'ja-JP', // 'ja-JP' | 'en-US'
+        mode: 'split', // 'split' | 'edit' | 'prompter'
+        fontSize: 30,
+        focusPercent: 32,
+        mirror: false,
+        autoScroll: true,
+        isListening: false,
+        manualStop: false,
+        tokens: [], // { index, display, norm, isBreak, el }
+        currentTokenIndex: 0,
+        lastFinalTranscript: '',
+        lastInterimTranscript: '',
+        recognition: null,
+        restartTimer: null,
+        scrollRafId: null,
+        lastScrollTriggerTime: 0,
+        lastMatchTime: 0
+      };
+
+      // DOM要素参照
+      const els = {
+        langJaBtn: document.getElementById('langJaBtn'),
+        langEnBtn: document.getElementById('langEnBtn'),
+        modeEditBtn: document.getElementById('modeEditBtn'),
+        modePrompterBtn: document.getElementById('modePrompterBtn'),
+        toggleMicBtn: document.getElementById('toggleMicBtn'),
+        toggleMicLabel: document.getElementById('toggleMicLabel'),
+        micIconWrap: document.getElementById('micIconWrap'),
+        micDot: document.getElementById('micDot'),
+        micStatusText: document.getElementById('micStatusText'),
+        matchProgressText: document.getElementById('matchProgressText'),
+        progressBar: document.getElementById('progressBar'),
+        liveTranscript: document.getElementById('liveTranscript'),
+        statusBanner: document.getElementById('statusBanner'),
+        statusBannerInner: document.getElementById('statusBannerInner'),
+        statusBannerText: document.getElementById('statusBannerText'),
+        closeBannerBtn: document.getElementById('closeBannerBtn'),
+        fontSizeSlider: document.getElementById('fontSizeSlider'),
+        fontSizeValue: document.getElementById('fontSizeValue'),
+        focusPosSlider: document.getElementById('focusPosSlider'),
+        focusPosValue: document.getElementById('focusPosValue'),
+        mirrorToggle: document.getElementById('mirrorToggle'),
+        autoScrollToggle: document.getElementById('autoScrollToggle'),
+        loadSampleBtn: document.getElementById('loadSampleBtn'),
+        resetPositionBtn: document.getElementById('resetPositionBtn'),
+        clearScriptBtn: document.getElementById('clearScriptBtn'),
+        scriptInput: document.getElementById('scriptInput'),
+        editorPanel: document.getElementById('editorPanel'),
+        prompterPanel: document.getElementById('prompterPanel'),
+        prompterViewport: document.getElementById('prompterViewport'),
+        focusGuideLine: document.getElementById('focusGuideLine'),
+        prompterContent: document.getElementById('prompterContent'),
+        stepBackBtn: document.getElementById('stepBackBtn'),
+        stepForwardBtn: document.getElementById('stepForwardBtn')
+      };
+
+      /**
+       * バナー通知を表示する
+       */
+      function showBanner(message, type = 'info') {
+        els.statusBanner.classList.remove('hidden');
+        els.statusBannerText.textContent = message;
+
+        const styles = {
+          info: 'bg-sky-500/15 border-sky-500/40 text-sky-200',
+          warn: 'bg-amber-500/15 border-amber-500/40 text-amber-200',
+          error: 'bg-rose-500/15 border-rose-500/40 text-rose-200',
+          success: 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+        };
+        els.statusBannerInner.className =
+          'rounded-xl px-4 py-2.5 text-xs sm:text-sm flex items-center justify-between gap-3 border ' +
+          (styles[type] || styles.info);
+      }
+
+      function hideBanner() {
+        els.statusBanner.classList.add('hidden');
+      }
+
+      /**
+       * 文字列の正規化（英字小文字化・句読点や記号の除去・全角半角統一）
+       */
+      function normalizeText(str) {
+        if (!str) return '';
+        return str
+          .normalize('NFKC')
+          .toLowerCase()
+          // 句読点・記号類を空白または空文字へ
+          .replace(/[.,!?;:'"“”‘’()\[\]{}<>/\\|@#$%^&*_+=~`、。・「」『』【】！？：；…ー−―〜・]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+      }
+
+      /**
+       * 比較用の連続文字（スペース除去）
+       * 日本語は単語境界が曖昧なため、正規化した文字の連続で照合すると精度が安定する
+       */
+      function toCompactKey(str) {
+        return normalizeText(str).replace(/\s+/g, '');
+      }
+
+      /**
+       * HTMLまたはプレーンテキストを段落・トークン構造へ変換する
+       */
+      function parseScriptToBlocks(rawInput) {
+        const container = document.createElement('div');
+        // プレーンテキストの改行もブロックとして扱えるよう整形
+        const hasHtmlTags = /<[a-z][\s\S]*>/i.test(rawInput);
+        if (hasHtmlTags) {
+          container.innerHTML = rawInput;
+        } else {
+          const lines = rawInput.split(/\r?\n/);
+          container.innerHTML = lines
+            .map((line) => (line.trim() ? `<p>${escapeHtml(line)}</p>` : '<br>'))
+            .join('');
+        }
+
+        const blocks = [];
+        const blockTags = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'BLOCKQUOTE', 'PRE']);
+
+        function walk(node, currentBlock) {
+          if (node.nodeType === Node.TEXT_NODE) {
+            const text = node.textContent || '';
+            if (text.trim().length > 0) {
+              currentBlock.parts.push(text);
+            }
+            return;
+          }
+
+          if (node.nodeType !== Node.ELEMENT_NODE) return;
+          const tag = node.tagName.toUpperCase();
+
+          if (tag === 'BR') {
+            currentBlock.parts.push('\n');
+            return;
+          }
+
+          if (blockTags.has(tag)) {
+            const newBlock = {
+              tag: tag === 'LI' ? 'P' : tag,
+              parts: []
+            };
+            Array.from(node.childNodes).forEach((child) => walk(child, newBlock));
+            if (newBlock.parts.length > 0) {
+              blocks.push(newBlock);
+            }
+            return;
+          }
+
+          Array.from(node.childNodes).forEach((child) => walk(child, currentBlock));
+        }
+
+        const rootBlock = { tag: 'P', parts: [] };
+        Array.from(container.childNodes).forEach((child) => walk(child, rootBlock));
+        if (rootBlock.parts.length > 0) {
+          blocks.unshift(rootBlock);
+        }
+
+        return blocks;
+      }
+
+      function escapeHtml(str) {
+        return str
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      /**
+       * テキスト断片を読み上げ追従用のトークン配列に分割する
+       * - 長文でもDOM数と照合コストを抑えるため、日本語は句読点や助詞の切れ目・適度な長さで分割
+       * - 英語は単語単位で分割
+       */
+      function tokenizeBlockText(rawText, startIndex) {
+        const cleaned = rawText.replace(/\s+/g, ' ').trim();
+        if (!cleaned) return [];
+
+        const tokens = [];
+        let idx = startIndex;
+
+        // 句読点やスペースを区切りとして自然な読み上げ単位（フレーズ）に分割
+        const phraseParts = cleaned
+          .split(/([、。・！？「」『』【】\s]+)/)
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0 && !/^[、。・！？「」『』【】]+$/.test(s));
+
+        for (const part of phraseParts) {
+          const compact = toCompactKey(part);
+          if (!compact) continue;
+
+          const hasSpaces = /\s+/.test(part.trim());
+          if (hasSpaces) {
+            // 英語・スペース区切りテキストは単語ごとにトークン化
+            const words = part.trim().split(/\s+/);
+            for (const word of words) {
+              const wCompact = toCompactKey(word);
+              if (!wCompact) continue;
+              tokens.push({
+                index: idx++,
+                display: word,
+                compact: wCompact
+              });
+            }
+          } else {
+            // 日本語など空白なしフレーズは、長すぎる場合のみ6文字程度で分割して重くなるのを防ぐ
+            const maxChunkLen = 6;
+            if (compact.length > maxChunkLen) {
+              for (let i = 0; i < part.length; i += maxChunkLen) {
+                const sliceDisp = part.slice(i, i + maxChunkLen);
+                const sliceComp = toCompactKey(sliceDisp);
+                if (sliceComp) {
+                  tokens.push({
+                    index: idx++,
+                    display: sliceDisp,
+                    compact: sliceComp
+                  });
+                }
+              }
+            } else {
+              tokens.push({
+                index: idx++,
+                display: part,
+                compact
+              });
+            }
+          }
+        }
+
+        return tokens;
+      }
+
+      /**
+       * 原稿を再描画し、トークンとDOM要素を紐づける
+       * 長文でも描画が固まらないよう DocumentFragment を使用して一括挿入する
+       */
+      function rebuildPrompter() {
+        const raw = els.scriptInput.value || '';
+        const blocks = parseScriptToBlocks(raw);
+        els.prompterContent.innerHTML = '';
+        state.tokens = [];
+
+        if (blocks.length === 0) {
+          els.prompterContent.innerHTML =
+            '<p class="text-center text-slate-500 text-lg py-12">左側のエディタに原稿を入力すると、ここに表示されます。</p>';
+          updateProgressUI();
+          return;
+        }
+
+        const fragment = document.createDocumentFragment();
+        let globalTokenIdx = 0;
+
+        blocks.forEach((block) => {
+          const blockEl = document.createElement(
+            ['H1', 'H2', 'H3', 'H4', 'H5', 'H6'].includes(block.tag) ? block.tag.toLowerCase() : 'p'
+          );
+
+          if (/^H[1-6]$/.test(block.tag)) {
+            blockEl.className = 'font-bold text-accent-300 mt-6 mb-4 first:mt-0';
+            blockEl.style.fontSize = '1.25em';
+          } else {
+            blockEl.className = 'mb-6 last:mb-0';
+          }
+
+          const combinedText = block.parts.join(' ');
+          const blockTokens = tokenizeBlockText(combinedText, globalTokenIdx);
+
+          if (blockTokens.length === 0) {
+            blockEl.textContent = combinedText.trim();
+            fragment.appendChild(blockEl);
+            return;
+          }
+
+          blockTokens.forEach((tok, i) => {
+            const span = document.createElement('span');
+            span.textContent = tok.display;
+            span.className = 'token-item token-upcoming cursor-pointer hover:bg-slate-700/60';
+            span.dataset.tokenIndex = String(tok.index);
+
+            // クリック・タップでその位置へシーク
+            span.addEventListener('click', () => {
+              setCurrentTokenIndex(tok.index, true, true);
+              showBanner(`位置を移動しました（#${tok.index + 1}）`, 'info');
+            });
+
+            tok.el = span;
+            state.tokens.push(tok);
+            blockEl.appendChild(span);
+
+            if (i < blockTokens.length - 1) {
+              blockEl.appendChild(document.createTextNode(' '));
+            }
+          });
+
+          globalTokenIdx += blockTokens.length;
+          fragment.appendChild(blockEl);
+        });
+
+        els.prompterContent.appendChild(fragment);
+
+        // 現在のインデックスが範囲外なら補正
+        if (state.currentTokenIndex >= state.tokens.length) {
+          state.currentTokenIndex = Math.max(0, state.tokens.length - 1);
+        }
+
+        applyTokenHighlights();
+        updateProgressUI();
+      }
+
+      /**
+       * トークンのハイライト状態を更新する
+       */
+      function applyTokenHighlights() {
+        const cur = state.currentTokenIndex;
+        for (let i = 0; i < state.tokens.length; i++) {
+          const el = state.tokens[i].el;
+          if (!el) continue;
+          el.classList.remove('token-matched', 'token-current', 'token-upcoming');
+          if (i < cur) {
+            el.classList.add('token-matched');
+          } else if (i === cur) {
+            el.classList.add('token-current');
+          } else {
+            el.classList.add('token-upcoming');
+          }
+        }
+      }
+
+      /**
+       * 進捗表示を更新する
+       */
+      function updateProgressUI() {
+        const total = state.tokens.length;
+        if (total === 0) {
+          els.matchProgressText.textContent = '0 / 0 (0%)';
+          els.progressBar.style.width = '0%';
+          return;
+        }
+        const cur = Math.min(state.currentTokenIndex, total);
+        const pct = Math.round((cur / total) * 100);
+        els.matchProgressText.textContent = `${cur} / ${total} (${pct}%)`;
+        els.progressBar.style.width = `${pct}%`;
+      }
+
+      /**
+       * 現在位置を設定し、必要に応じて自動スクロールする
+       */
+      function setCurrentTokenIndex(nextIdx, forceScroll = false, immediateScroll = false) {
+        if (state.tokens.length === 0) return;
+        const clamped = Math.max(0, Math.min(state.tokens.length - 1, nextIdx));
+        const prevIdx = state.currentTokenIndex;
+        state.currentTokenIndex = clamped;
+
+        if (prevIdx !== clamped || forceScroll) {
+          applyTokenHighlights();
+          updateProgressUI();
+        }
+
+        if (state.autoScroll || forceScroll) {
+          const now = performance.now();
+          // 連続発火時のスクロール競合を防ぐため、通常は最低220ms間隔で更新
+          if (immediateScroll || forceScroll || now - state.lastScrollTriggerTime >= 220) {
+            state.lastScrollTriggerTime = now;
+            scrollToToken(clamped, immediateScroll);
+          }
+        }
+      }
+
+      /**
+       * 指定トークンが視線ガイドライン付近に来るようスクロールする
+       */
+      function scrollToToken(tokenIdx, instant = false) {
+        const tok = state.tokens[tokenIdx];
+        if (!tok || !tok.el || !els.prompterViewport) return;
+
+        if (state.scrollRafId) {
+          cancelAnimationFrame(state.scrollRafId);
+        }
+
+        state.scrollRafId = requestAnimationFrame(() => {
+          const viewport = els.prompterViewport;
+          const targetEl = tok.el;
+
+          const viewportRect = viewport.getBoundingClientRect();
+          const targetRect = targetEl.getBoundingClientRect();
+
+          // ビューポート内の基準ライン（focusPercent%）のY座標
+          const focusOffsetInViewport = viewportRect.height * (state.focusPercent / 100);
+          const currentTargetOffsetInViewport = targetRect.top - viewportRect.top;
+
+          const delta = currentTargetOffsetInViewport - focusOffsetInViewport;
+          // わずかなズレ（12px未満）は微小振動防止のため無視
+          if (!instant && Math.abs(delta) < 12) return;
+
+          const desiredScrollTop = Math.max(0, viewport.scrollTop + delta);
+
+          viewport.scrollTo({
+            top: desiredScrollTop,
+            behavior: instant ? 'auto' : 'smooth'
+          });
+        });
+      }
+
+      /**
+       * 認識された発話テキストから原稿上の現在位置を推定する
+       * - 長文でも誤ジャンプしにくいよう、現在位置の周辺ウィンドウを優先探索
+       * - 共通文字数・文字重複率・前方進行性を総合評価する
+       */
+      function matchSpokenTextToScript(spokenRaw) {
+        const spokenCompact = toCompactKey(spokenRaw);
+        if (!spokenCompact || spokenCompact.length < 2 || state.tokens.length === 0) return;
+
+        // 過剰な高頻度照合によるCPU負荷・スクロール揺れを抑制
+        const now = performance.now();
+        if (now - state.lastMatchTime < 140) return;
+        state.lastMatchTime = now;
+
+        // 長文でも現在地周辺を中心に探索（少し手前〜前方24トークン）
+        const searchStart = Math.max(0, state.currentTokenIndex - 2);
+        const searchEnd = Math.min(state.tokens.length - 1, state.currentTokenIndex + 24);
+
+        let bestIndex = -1;
+        let bestScore = 0;
+
+        const recentSpoken = spokenCompact.slice(-28);
+
+        for (let i = searchStart; i <= searchEnd; i++) {
+          let windowText = '';
+          let overlapScore = 0;
+
+          for (let j = i; j < Math.min(state.tokens.length, i + 3); j++) {
+            const tokComp = state.tokens[j].compact;
+            if (!tokComp) continue;
+            windowText += tokComp;
+
+            // 2文字以上の共通部分文字列があるか確認
+            if (tokComp.length >= 2) {
+              if (recentSpoken.includes(tokComp) || spokenCompact.includes(tokComp)) {
+                overlapScore += 1.4;
+              } else {
+                // 2文字バイグラム一致をカウント
+                let bigramHits = 0;
+                for (let k = 0; k < tokComp.length - 1; k++) {
+                  const bg = tokComp.slice(k, k + 2);
+                  if (recentSpoken.includes(bg)) bigramHits++;
+                }
+                if (bigramHits > 0) {
+                  overlapScore += Math.min(1.2, bigramHits * 0.45);
+                }
+              }
+            } else if (recentSpoken.includes(tokComp)) {
+              overlapScore += 0.5;
+            }
+          }
+
+          if (overlapScore <= 0 || !windowText) continue;
+
+          // ウィンドウ文字列と発話の直接一致ボーナス
+          let directBonus = 0;
+          if (recentSpoken.includes(windowText) || spokenCompact.includes(windowText)) {
+            directBonus += 2.5;
+          }
+
+          // 現在地から離れすぎる誤ジャンプを抑制し、自然な前方進行を優先
+          const stepDelta = i - state.currentTokenIndex;
+          const forwardBonus = stepDelta >= 0 ? Math.min(0.8, stepDelta * 0.05) : -0.6;
+          const distancePenalty = Math.abs(stepDelta) * 0.06;
+
+          const score = overlapScore + directBonus + forwardBonus - distancePenalty;
+
+          if (score > bestScore) {
+            bestScore = score;
+            bestIndex = i;
+          }
+        }
+
+        // 一定の信頼度スコアを満たした場合のみ現在位置を更新
+        if (bestIndex !== -1 && bestScore >= 1.65) {
+          // 後ろへ戻る場合は強い一致がある場合のみ許可（逆走防止）
+          if (bestIndex >= state.currentTokenIndex || bestScore >= 3.2) {
+            const nextToken = Math.min(state.tokens.length - 1, bestIndex + 1);
+            // 1回の判定で大きく飛びすぎないよう最大+5トークンに制限
+            const boundedNext = Math.min(nextToken, state.currentTokenIndex + 5);
+            setCurrentTokenIndex(boundedNext, false, false);
+          }
+        }
+      }
+
+      /**
+       * Web Speech API の初期化
+       */
+      function createSpeechRecognition() {
+        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SpeechRecognition) {
+          return null;
+        }
+
+        const recognition = new SpeechRecognition();
+        recognition.lang = state.lang;
+        recognition.continuous = true;
+        recognition.interimResults = true;
+        recognition.maxAlternatives = 1;
+
+        recognition.onstart = () => {
+          state.isListening = true;
+          updateMicButtonUI(true);
+          els.micDot.className = 'w-2.5 h-2.5 rounded-full bg-rose-500 animate-ping';
+          els.micStatusText.textContent = `認識中 (${state.lang === 'ja-JP' ? '日本語' : 'English'})`;
+        };
+
+        recognition.onresult = (event) => {
+          let interim = '';
+          let finalText = '';
+
+          for (let i = event.resultIndex; i < event.results.length; i++) {
+            const transcript = event.results[i][0].transcript;
+            if (event.results[i].isFinal) {
+              finalText += transcript;
+            } else {
+              interim += transcript;
+            }
+          }
+
+          if (finalText) {
+            state.lastFinalTranscript = finalText.trim();
+            state.lastInterimTranscript = '';
+            els.liveTranscript.textContent = state.lastFinalTranscript;
+            matchSpokenTextToScript(state.lastFinalTranscript);
+          } else if (interim) {
+            state.lastInterimTranscript = interim.trim();
+            els.liveTranscript.textContent = state.lastInterimTranscript;
+            // 長文では確定結果または十分長い中間結果（6文字以上）で追従して誤爆を防止
+            if (state.lastInterimTranscript.length >= 6) {
+              matchSpokenTextToScript(state.lastInterimTranscript);
+            }
+          }
+        };
+
+        recognition.onerror = (event) => {
+          console.warn('SpeechRecognition error:', event.error);
+          if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+            state.manualStop = true;
+            stopRecognition();
+            showBanner(
+              'マイクへのアクセスが許可されていません。ブラウザの設定でマイク権限を有効にしてください。',
+              'error'
+            );
+          } else if (event.error === 'no-speech') {
+            // 無音タイムアウトは自動再開に任せる
+            els.micStatusText.textContent = '無音待機中... 話しかけてください';
+          } else if (event.error === 'audio-capture') {
+            state.manualStop = true;
+            stopRecognition();
+            showBanner('マイクデバイスが見つかりません。接続を確認してください。', 'error');
+          } else if (event.error === 'network') {
+            showBanner('音声認識のネットワークエラーが発生しました。接続を確認してください。', 'warn');
+          }
+        };
+
+        recognition.onend = () => {
+          state.isListening = false;
+          updateMicButtonUI(false);
+          els.micDot.className = 'w-2.5 h-2.5 rounded-full bg-amber-400';
+
+          // ユーザーが停止していない場合は連続認識を維持するため再起動
+          if (!state.manualStop) {
+            els.micStatusText.textContent = '再接続中...';
+            clearTimeout(state.restartTimer);
+            state.restartTimer = setTimeout(() => {
+              if (!state.manualStop) {
+                startRecognition();
+              }
+            }, 250);
+          } else {
+            els.micDot.className = 'w-2.5 h-2.5 rounded-full bg-slate-600';
+            els.micStatusText.textContent = 'マイク停止中';
+          }
+        };
+
+        return recognition;
+      }
+
+      /**
+       * 音声認識を開始する
+       */
+      function startRecognition() {
+        if (state.tokens.length === 0) {
+          showBanner('先に原稿テキストを入力してください。', 'warn');
+          return;
+        }
+
+        if (!state.recognition) {
+          state.recognition = createSpeechRecognition();
+        }
+
+        if (!state.recognition) {
+          showBanner(
+            'お使いのブラウザは Web Speech API 音声認識に対応していません。Google Chrome / Edge 等をご利用ください。',
+            'error'
+          );
+          return;
+        }
+
+        state.manualStop = false;
+        state.recognition.lang = state.lang;
+
+        try {
+          state.recognition.start();
+          hideBanner();
+        } catch (err) {
+          // すでに開始済みの場合は一度止めてから再試行
+          try {
+            state.recognition.stop();
+            setTimeout(() => {
+              if (!state.manualStop) {
+                state.recognition.start();
+              }
+            }, 200);
+          } catch (innerErr) {
+            console.error('Failed to start recognition:', innerErr);
+          }
+        }
+      }
+
+      /**
+       * 音声認識を停止する
+       */
+      function stopRecognition() {
+        state.manualStop = true;
+        clearTimeout(state.restartTimer);
+        if (state.recognition) {
+          try {
+            state.recognition.stop();
+          } catch (err) {
+            console.warn('Stop error:', err);
+          }
+        }
+        state.isListening = false;
+        updateMicButtonUI(false);
+        els.micDot.className = 'w-2.5 h-2.5 rounded-full bg-slate-600';
+        els.micStatusText.textContent = 'マイク停止中';
+      }
+
+      /**
+       * マイクボタンの見た目を更新
+       */
+      function updateMicButtonUI(active) {
+        if (active) {
+          els.toggleMicBtn.className =
+            'inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-rose-500 hover:bg-rose-400 text-white shadow-lg shadow-rose-500/25 transition cursor-pointer recording-pulse';
+          els.toggleMicLabel.textContent = '音声追従を停止';
+        } else {
+          els.toggleMicBtn.className =
+            'inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-slate-950 shadow-lg shadow-emerald-500/20 transition cursor-pointer';
+          els.toggleMicLabel.textContent = '音声追従を開始';
+        }
+      }
+
+      /**
+       * 言語設定を切り替える（'ja-JP' | 'en-US'）
+       */
+      function setLanguage(langCode) {
+        state.lang = langCode;
+        const isJa = langCode === 'ja-JP';
+
+        els.langJaBtn.className = isJa
+          ? 'px-2.5 py-1.5 rounded-lg font-medium transition bg-accent-500 text-white shadow-sm cursor-pointer'
+          : 'px-2.5 py-1.5 rounded-lg font-medium transition text-slate-300 hover:text-white cursor-pointer';
+        els.langJaBtn.setAttribute('aria-pressed', String(isJa));
+
+        els.langEnBtn.className = !isJa
+          ? 'px-2.5 py-1.5 rounded-lg font-medium transition bg-accent-500 text-white shadow-sm cursor-pointer'
+          : 'px-2.5 py-1.5 rounded-lg font-medium transition text-slate-300 hover:text-white cursor-pointer';
+        els.langEnBtn.setAttribute('aria-pressed', String(!isJa));
+
+        // 認識中なら新しい言語で再起動
+        if (state.isListening) {
+          state.manualStop = false;
+          try {
+            state.recognition.stop();
+          } catch (e) {
+            // onend で再起動される
+          }
+          showBanner(`認識言語を ${isJa ? '日本語 (ja-JP)' : 'English (en-US)'} に切り替えました。`, 'info');
+        }
+      }
+
+      /**
+       * 表示モード（分割 / 編集 / 読み上げ画面）を適用
+       */
+      function applyLayoutMode(mode) {
+        state.mode = mode;
+
+        if (mode === 'edit') {
+          els.editorPanel.classList.remove('hidden');
+          els.editorPanel.className =
+            'lg:col-span-12 bg-surface-800 border border-slate-800 rounded-2xl p-4 flex flex-col gap-3 shadow-xl';
+          els.prompterPanel.classList.add('hidden');
+        } else if (mode === 'prompter') {
+          els.editorPanel.classList.add('hidden');
+          els.prompterPanel.classList.remove('hidden');
+          els.prompterPanel.className =
+            'lg:col-span-12 bg-surface-800 border border-slate-800 rounded-2xl flex flex-col overflow-hidden shadow-xl relative';
+        } else {
+          els.editorPanel.classList.remove('hidden');
+          els.prompterPanel.classList.remove('hidden');
+          els.editorPanel.className =
+            'lg:col-span-5 bg-surface-800 border border-slate-800 rounded-2xl p-4 flex flex-col gap-3 shadow-xl';
+          els.prompterPanel.className =
+            'lg:col-span-7 bg-surface-800 border border-slate-800 rounded-2xl flex flex-col overflow-hidden shadow-xl relative';
+        }
+      }
+
+      /**
+       * 文字サイズ・基準ライン・左右反転を反映
+       */
+      function applyVisualSettings() {
+        els.prompterContent.style.fontSize = `${state.fontSize}px`;
+        els.fontSizeValue.textContent = `${state.fontSize}px`;
+
+        els.focusGuideLine.style.top = `${state.focusPercent}%`;
+        els.focusPosValue.textContent = `${state.focusPercent}%`;
+
+        els.prompterContent.style.transform = state.mirror ? 'scaleX(-1)' : 'scaleX(1)';
+      }
+
+      // イベントリスナー登録
+      els.langJaBtn.addEventListener('click', () => setLanguage('ja-JP'));
+      els.langEnBtn.addEventListener('click', () => setLanguage('en-US'));
+
+      els.modeEditBtn.addEventListener('click', () => {
+        applyLayoutMode('edit');
+        els.modeEditBtn.className = 'px-2.5 py-1.5 rounded-lg font-medium transition bg-slate-700 text-white cursor-pointer';
+        els.modePrompterBtn.className = 'px-2.5 py-1.5 rounded-lg font-medium transition text-slate-300 hover:text-white cursor-pointer';
+      });
+
+      els.modePrompterBtn.addEventListener('click', () => {
+        applyLayoutMode(state.mode === 'prompter' ? 'split' : 'prompter');
+        const isPrompterOnly = state.mode === 'prompter';
+        els.modePrompterBtn.className = isPrompterOnly
+          ? 'px-2.5 py-1.5 rounded-lg font-medium transition bg-accent-500 text-white cursor-pointer'
+          : 'px-2.5 py-1.5 rounded-lg font-medium transition bg-slate-700 text-white cursor-pointer';
+        els.modeEditBtn.className = 'px-2.5 py-1.5 rounded-lg font-medium transition text-slate-300 hover:text-white cursor-pointer';
+      });
+
+      els.toggleMicBtn.addEventListener('click', () => {
+        if (state.isListening || !state.manualStop && state.recognition) {
+          stopRecognition();
+        } else {
+          startRecognition();
+        }
+      });
+
+      els.closeBannerBtn.addEventListener('click', hideBanner);
+
+      els.fontSizeSlider.addEventListener('input', (e) => {
+        state.fontSize = Number(e.target.value);
+        applyVisualSettings();
+      });
+
+      els.focusPosSlider.addEventListener('input', (e) => {
+        state.focusPercent = Number(e.target.value);
+        applyVisualSettings();
+        scrollToToken(state.currentTokenIndex);
+      });
+
+      els.mirrorToggle.addEventListener('change', (e) => {
+        state.mirror = e.target.checked;
+        applyVisualSettings();
+      });
+
+      els.autoScrollToggle.addEventListener('change', (e) => {
+        state.autoScroll = e.target.checked;
+        if (state.autoScroll) {
+          scrollToToken(state.currentTokenIndex);
+        }
+      });
+
+      els.loadSampleBtn.addEventListener('click', () => {
+        const sampleText = state.lang === 'ja-JP' ? SAMPLES.ja : SAMPLES.en;
+        els.scriptInput.value = sampleText;
+        state.currentTokenIndex = 0;
+        rebuildPrompter();
+        els.prompterViewport.scrollTo({ top: 0, behavior: 'smooth' });
+        showBanner('サンプル原稿を読み込みました。', 'success');
+      });
+
+      els.resetPositionBtn.addEventListener('click', () => {
+        setCurrentTokenIndex(0, true, true);
+        els.prompterViewport.scrollTo({ top: 0, behavior: 'auto' });
+        els.liveTranscript.textContent = '（先頭に戻りました）';
+      });
+
+      els.clearScriptBtn.addEventListener('click', () => {
+        els.scriptInput.value = '';
+        state.currentTokenIndex = 0;
+        rebuildPrompter();
+      });
+
+      els.stepBackBtn.addEventListener('click', () => {
+        setCurrentTokenIndex(state.currentTokenIndex - 3, true, false);
+      });
+
+      els.stepForwardBtn.addEventListener('click', () => {
+        setCurrentTokenIndex(state.currentTokenIndex + 3, true, false);
+      });
+
+      // 入力変更時にデバウンスしてプロンプター再構築（長文ペースト時の負荷軽減）
+      let inputDebounce = null;
+      els.scriptInput.addEventListener('input', () => {
+        clearTimeout(inputDebounce);
+        inputDebounce = setTimeout(() => {
+          rebuildPrompter();
+        }, 300);
+      });
+
+      // 初期セットアップ
+      els.scriptInput.value = SAMPLES.ja;
+      applyVisualSettings();
+      rebuildPrompter();
+
+      // ブラウザ対応チェック
+      if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+        showBanner(
+          'この環境では音声認識APIが利用できません。Chrome / Edge など Web Speech API 対応ブラウザでお試しください。',
+          'warn'
+        );
+      }
+    })();
+  </script>
+</body>
+</html>
